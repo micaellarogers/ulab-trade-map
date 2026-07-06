@@ -55,6 +55,7 @@
     <label><input type="radio" name="metric" value="v"> value (USD)</label>
   </span>
   <span id="world-total"></span>
+  <span id="pin-note" style="font-weight:600"></span>
 </div>
 
 <div id="map-wrap">
@@ -80,7 +81,9 @@
   Grey countries report no trade in the selected product and year. Hover over a country to
   see its trading partners: each partner recolours by its bilateral position with the hovered
   country — blue if it net-sells to it, orange if it net-buys from it, darker for larger
-  bilateral volumes. Scroll to zoom, drag to pan. BACI reports quantities in metric
+  bilateral volumes. Click a country to pin its relationships: the highlight stays put and
+  hovering any highlighted partner shows the volumes traded between the two; click the pinned
+  country again (or the ocean) to clear. Scroll to zoom, drag to pan. BACI reports quantities in metric
   tonnes; flows with missing quantity count toward partner links and USD totals but not tonnage.
   Values are FOB, converted from BACI's thousands of current USD.
   A <a href="./">single-product version for HS 854810 (ULABs)</a> is also available.
@@ -108,6 +111,10 @@ const g = svg.append("g");
 const hoverOutline = g.append("path")
   .attr("fill", "none").attr("stroke", "#111").attr("stroke-width", 1.6)
   .attr("pointer-events", "none").style("display", "none");
+// dashed outline for the country hovered while another one is pinned
+const hoverOutline2 = g.append("path")
+  .attr("fill", "none").attr("stroke", "#111").attr("stroke-width", 1).attr("stroke-dasharray", "4 3")
+  .attr("pointer-events", "none").style("display", "none");
 const tooltip = d3.select("#tooltip");
 
 const countries = topojson.feature(WORLD, WORLD.objects.countries).features
@@ -124,6 +131,7 @@ let product = "854810"; // HS6 code, or "cat:<name>" for a whole category
 let year = String(DATA.years[DATA.years.length - 1]);
 let metric = "q"; // "q" tonnes | "v" thousand USD
 let stats = null; // iso3 -> {exp, imp, net, expPartners:Map, impPartners:Map}
+let pinned = null, pinnedFeature = null; // click-pinned country (iso3 + topo feature)
 
 function selectedCodes() {
   if (product.startsWith("cat:")) {
@@ -187,8 +195,10 @@ function render() {
     .attr("fill", f => colorFor(featIso3(f)))
     .on("mousemove", onMove)
     .on("mouseover", onOver)
-    .on("mouseout", onOut);
-  hoverOutline.raise(); // keep the outline overlay above the country paths
+    .on("mouseout", onOut)
+    .on("click", onClick);
+  hoverOutline.raise(); // keep the outline overlays above the country paths
+  hoverOutline2.raise();
 
   // legend gradient
   const stops = d3.range(0, 1.001, 0.1).map(t => {
@@ -205,9 +215,15 @@ function render() {
   const nFlows = currentFlows().length;
   document.getElementById("world-total").textContent =
     `World trade ${year}: ${fmt(totalExp)} across ${nFlows.toLocaleString()} bilateral flows`;
+
+  // re-apply (or drop) the pin after year/metric/product changes
+  if (pinned) {
+    if (stats.get(pinned)) applyHighlight(pinnedFeature);
+    else unpin();
+  }
 }
 
-function onOver(event, f) {
+function applyHighlight(f) {
   const iso = featIso3(f);
   const s = iso && stats.get(iso);
   if (!s) return;
@@ -240,12 +256,68 @@ function onOver(event, f) {
   hoverOutline.attr("d", path(f)).style("display", null);
 }
 
+function resetFills() {
+  g.selectAll("path.country")
+    .attr("fill", d => colorFor(featIso3(d)))
+    .attr("opacity", 1).attr("stroke-width", 0.4);
+}
+
+function onOver(event, f) {
+  if (pinned) {
+    // keep the pinned highlight; just mark which country is under the cursor
+    hoverOutline2.attr("d", path(f)).style("display", null);
+    return;
+  }
+  applyHighlight(f);
+}
+
+function onClick(event, f) {
+  event.stopPropagation();
+  const iso = featIso3(f);
+  if (pinned === iso) { unpin(); return; }
+  if (!iso || !stats.get(iso)) return; // nothing to pin for no-trade countries
+  pinned = iso; pinnedFeature = f;
+  hoverOutline2.style("display", "none");
+  applyHighlight(f);
+  updatePinNote();
+}
+
+function unpin() {
+  pinned = null; pinnedFeature = null;
+  hoverOutline.style("display", "none");
+  hoverOutline2.style("display", "none");
+  resetFills();
+  updatePinNote();
+}
+
+function updatePinNote() {
+  document.getElementById("pin-note").textContent = pinned
+    ? `\u{1F4CC} ${DATA.country_names[pinned] || pinned} — hover highlighted countries for bilateral volumes · click the ocean to clear`
+    : "";
+}
+
 function onMove(event, f) {
   const iso = featIso3(f);
   const s = iso && stats.get(iso);
   const name = (iso && DATA.country_names[iso]) || f.properties.name;
   let html = `<h3>${name}</h3>`;
-  if (!s || (s.exp === 0 && s.imp === 0)) {
+  if (pinned && iso !== pinned) {
+    // bilateral relationship between the hovered country and the pinned one
+    const ps = stats.get(pinned);
+    const pinName = DATA.country_names[pinned] || pinned;
+    const sells = ps.impPartners.get(iso) || 0; // hovered sells to pinned
+    const buys = ps.expPartners.get(iso) || 0;  // hovered buys from pinned
+    html += `<div style="color:#555">Trade with ${pinName} (${year})</div>`;
+    if (sells === 0 && buys === 0) {
+      html += `<span style="color:#777">No recorded ${metric === "q" ? "tonnage" : "trade"} with ${pinName}</span>`;
+    } else {
+      html += `<div><b>Sells to ${pinName}:</b> ${fmt(sells)}</div>`;
+      html += `<div><b>Buys from ${pinName}:</b> ${fmt(buys)}</div>`;
+      const net = sells - buys;
+      const col = net >= 0 ? "#1c5d99" : "#c05515";
+      html += `<div class="net" style="color:${col}">Net: ${net >= 0 ? "sells" : "buys"} ${fmt(Math.abs(net))}</div>`;
+    }
+  } else if (!s || (s.exp === 0 && s.imp === 0)) {
     html += `<span style="color:#777">No reported trade in this product (${year})</span>`;
   } else {
     const role = s.net >= 0 ? "Net exporter" : "Net importer";
@@ -267,13 +339,14 @@ function onMove(event, f) {
 
 function onOut() {
   tooltip.style("display", "none");
+  hoverOutline2.style("display", "none");
+  if (pinned) return; // keep the pinned highlight
   hoverOutline.style("display", "none");
-  g.selectAll("path.country")
-    .attr("fill", d => colorFor(featIso3(d)))
-    .attr("opacity", 1).attr("stroke-width", 0.4);
+  resetFills();
 }
 
 svg.call(d3.zoom().scaleExtent([1, 10]).on("zoom", e => g.attr("transform", e.transform)));
+svg.on("click", () => { if (pinned) unpin(); }); // ocean click clears the pin
 
 // controls
 const productSel = document.getElementById("product");
