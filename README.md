@@ -1,14 +1,20 @@
 # ULAB Trade Map
 
-**Live map: https://micaellarogers.github.io/ulab-trade-map/**
+**Live maps:**
+- **ULABs only: https://micaellarogers.github.io/ulab-trade-map/** —
+  used lead-acid batteries / battery scrap (HS 854810)
+- **Lead battery supply chain: https://micaellarogers.github.io/ulab-trade-map/lead-trade.html** —
+  toggle between new lead (HS 780110, 780191, 780199), new lead-acid batteries
+  (HS 850710, 850720), used batteries & scrap (HS 854810) and lead waste &
+  scrap (HS 780200), individually or aggregated by category
 
-Interactive world map of trade in used lead-acid batteries / battery scrap
-(HS 854810 — waste and scrap of primary cells, primary batteries and electric
-accumulators), built from CEPII BACI bilateral trade data.
+Interactive world maps of trade in the lead battery supply chain, built from
+CEPII BACI bilateral trade data.
 
-**Open [`ulab_trade_map.html`](ulab_trade_map.html) in a browser** — it is fully
-self-contained (D3, world topology and trade data are inlined), no server needed.
-`index.html` is an identical copy served by GitHub Pages.
+**Both pages are fully self-contained** (D3, world topology and trade data are
+inlined) — open them straight from disk, no server needed. `index.html` /
+`ulab_trade_map.html` are identical copies of the ULAB page; `lead-trade.html`
+is the multi-product page.
 
 ## Map features
 
