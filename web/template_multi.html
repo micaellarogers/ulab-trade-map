@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Global Lead Battery Supply Chain Trade</title>
+<style>
+  :root {
+    --bg: #fafafa;
+    --ink: #222;
+    --muted: #777;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px 24px;
+    font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--ink);
+  }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+  .controls {
+    display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+    margin-bottom: 8px; font-size: 13px;
+  }
+  .controls label { margin-right: 4px; }
+  select { font-size: 13px; padding: 2px 4px; max-width: 340px; }
+  #map-wrap { position: relative; max-width: 1200px; }
+  svg { width: 100%; height: auto; display: block; background: #eef4f8; border-radius: 6px; }
+  .country { stroke: #fff; stroke-width: .4; cursor: pointer; }
+  .graticule { fill: none; stroke: #d5dfe6; stroke-width: .5; }
+  #tooltip {
+    position: absolute; pointer-events: none; display: none;
+    background: rgba(255,255,255,.97); border: 1px solid #ccc; border-radius: 6px;
+    padding: 10px 12px; font-size: 12px; max-width: 320px; line-height: 1.45;
+    box-shadow: 0 2px 10px rgba(0,0,0,.15); z-index: 10;
+  }
+  #tooltip h3 { margin: 0 0 4px; font-size: 14px; }
+  #tooltip .net { font-weight: 600; }
+  .legend-row { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .legend-bar { width: 260px; height: 12px; border-radius: 3px; border: 1px solid #ccc; }
+  .legend-labels { display: flex; justify-content: space-between; width: 260px; font-size: 11px; }
+  .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; border: 2px solid transparent; }
+  .footnote { margin-top: 10px; font-size: 11px; color: var(--muted); max-width: 900px; }
+</style>
+</head>
+<body>
+<h1>Global trade in the lead battery supply chain</h1>
+<div class="sub" id="product-line"></div>
+
+<div class="controls">
+  <span><label for="product">Product</label> <select id="product"></select></span>
+  <span><label for="year">Year</label> <select id="year"></select></span>
+  <span>
+    <label>Measure</label>
+    <label><input type="radio" name="metric" value="q" checked> quantity (tonnes)</label>
+    <label><input type="radio" name="metric" value="v"> value (USD)</label>
+  </span>
+  <span id="world-total"></span>
+</div>
+
+<div id="map-wrap">
+  <svg id="map" viewBox="0 0 960 520"></svg>
+  <div id="tooltip"></div>
+</div>
+
+<div class="legend-row">
+  <div>
+    <div class="legend-bar" id="legend-bar"></div>
+    <div class="legend-labels"><span>← net importer</span><span id="legend-zero">0</span><span>net exporter →</span></div>
+  </div>
+  <div>
+    On hover, partners recolour by their trade <em>with the selected country</em>:
+    <span class="swatch" style="background:#3181bd"></span>sells to it
+    <span class="swatch" style="background:#e6550d"></span>buys from it
+    · darkness = bilateral volume
+  </div>
+</div>
+
+<div class="footnote">
+  Colour darkness scales with the magnitude of net trade (exports − imports) on a log scale.
+  Grey countries report no trade in the selected product and year. Hover over a country to
+  see its trading partners: each partner recolours by its bilateral position with the hovered
+  country — blue if it net-sells to it, orange if it net-buys from it, darker for larger
+  bilateral volumes. Scroll to zoom, drag to pan. BACI reports quantities in metric
+  tonnes; flows with missing quantity count toward partner links and USD totals but not tonnage.
+  Values are FOB, converted from BACI's thousands of current USD.
+  A <a href="./">single-product version for HS 854810 (ULABs)</a> is also available.
+  <br><br>
+  Data: Gaulier, G. and Zignago, S. (2010) — <a href="https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=37">BACI:
+  International Trade Database at the Product-Level</a>, CEPII Working Paper 2010-23.
+  HS17 nomenclature, release V202601 (January 2026).
+</div>
+
+<script>__D3__</script>
+<script>__TOPOJSON__</script>
+<script>
+const WORLD = __WORLD__;
+const DATA = __DATA__;
+
+const svg = d3.select("#map");
+const g = svg.append("g");
+// outline drawn on top of the hovered country; pointer-events:none so it never
+// steals the hover and never triggers mouseout on the country underneath
+const hoverOutline = g.append("path")
+  .attr("fill", "none").attr("stroke", "#111").attr("stroke-width", 1.6)
+  .attr("pointer-events", "none").style("display", "none");
+const tooltip = d3.select("#tooltip");
+
+const countries = topojson.feature(WORLD, WORLD.objects.countries).features
+  .filter(f => f.properties.name !== "Antarctica");
+
+const projection = d3.geoNaturalEarth1().fitSize([960, 520], {type: "FeatureCollection", features: countries});
+const path = d3.geoPath(projection);
+
+const pad3 = id => String(+id).padStart(3, "0");
+const featIso3 = f => DATA.num_to_iso3[pad3(f.id)] || null;
+
+// --- state ---
+let product = "854810"; // HS6 code, or "cat:<name>" for a whole category
+let year = String(DATA.years[DATA.years.length - 1]);
+let metric = "q"; // "q" tonnes | "v" thousand USD
+let stats = null; // iso3 -> {exp, imp, net, expPartners:Map, impPartners:Map}
+
+function selectedCodes() {
+  if (product.startsWith("cat:")) {
+    const cat = DATA.categories.find(c => c.name === product.slice(4));
+    return cat ? cat.codes : [];
+  }
+  return [product];
+}
+
+function currentFlows() {
+  return selectedCodes().flatMap(code => DATA.flows[code][year] || []);
+}
+
+function productLabel() {
+  if (product.startsWith("cat:")) {
+    const cat = DATA.categories.find(c => c.name === product.slice(4));
+    return `${cat.name} — HS ${cat.codes.join(", ")}`;
+  }
+  return `HS ${product} — ${DATA.products[product]}`;
+}
+
+function computeStats() {
+  stats = new Map();
+  const get = iso => {
+    if (!stats.has(iso)) stats.set(iso, {exp: 0, imp: 0, expPartners: new Map(), impPartners: new Map()});
+    return stats.get(iso);
+  };
+  for (const [e, i, q, v] of currentFlows()) {
+    const val = metric === "q" ? q : v;
+    const E = get(e), I = get(i);
+    E.exp += val; I.imp += val;
+    E.expPartners.set(i, (E.expPartners.get(i) || 0) + val);
+    I.impPartners.set(e, (I.impPartners.get(e) || 0) + val);
+  }
+  for (const s of stats.values()) s.net = s.exp - s.imp;
+}
+
+// diverging colour: blue = net exporter, orange = net importer, darkness = |net| (log)
+let maxAbs = 1;
+function colorFor(iso) {
+  const s = stats.get(iso);
+  if (!s || (s.exp === 0 && s.imp === 0)) return "#dcdcdc";
+  const t = Math.log1p(Math.abs(s.net)) / Math.log1p(maxAbs); // 0..1
+  const shade = 0.15 + 0.75 * t;
+  return s.net >= 0 ? d3.interpolateBlues(shade) : d3.interpolateOranges(shade);
+}
+
+const fmtQ = x => d3.format(",.0f")(x) + " t";
+const fmtV = x => d3.format("$,.3~s")(x * 1000).replace("G", "B");
+const fmt = x => metric === "q" ? fmtQ(x) : fmtV(x);
+
+function render() {
+  computeStats();
+  maxAbs = d3.max([...stats.values()], s => Math.abs(s.net)) || 1;
+
+  g.selectAll("path.country")
+    .data(countries, f => f.id)
+    .join("path")
+    .attr("class", "country")
+    .attr("d", path)
+    .attr("fill", f => colorFor(featIso3(f)))
+    .on("mousemove", onMove)
+    .on("mouseover", onOver)
+    .on("mouseout", onOut);
+  hoverOutline.raise(); // keep the outline overlay above the country paths
+
+  // legend gradient
+  const stops = d3.range(0, 1.001, 0.1).map(t => {
+    const shade = 0.15 + 0.75 * Math.abs(2 * t - 1);
+    const c = t < 0.5 ? d3.interpolateOranges(shade) : d3.interpolateBlues(shade);
+    return `${c} ${(t * 100).toFixed(0)}%`;
+  });
+  document.getElementById("legend-bar").style.background = `linear-gradient(to right, ${stops.join(",")})`;
+
+  document.getElementById("product-line").textContent =
+    `${productLabel()} · CEPII BACI (HS17, V202601)`;
+
+  const totalExp = d3.sum([...stats.values()], s => s.exp);
+  const nFlows = currentFlows().length;
+  document.getElementById("world-total").textContent =
+    `World trade ${year}: ${fmt(totalExp)} across ${nFlows.toLocaleString()} bilateral flows`;
+}
+
+function onOver(event, f) {
+  const iso = featIso3(f);
+  const s = iso && stats.get(iso);
+  if (!s) return;
+
+  // bilateral net flow of each partner with the hovered country:
+  // > 0 partner sells more to it than it buys (blue), < 0 the reverse (orange)
+  const bilateral = new Map();
+  for (const [p, v] of s.impPartners) bilateral.set(p, (bilateral.get(p) || 0) + v);
+  for (const [p, v] of s.expPartners) bilateral.set(p, (bilateral.get(p) || 0) - v);
+  const maxB = d3.max([...bilateral.values()], v => Math.abs(v)) || 1;
+  const bilateralColor = net => {
+    const shade = 0.15 + 0.75 * Math.log1p(Math.abs(net)) / Math.log1p(maxB);
+    return net >= 0 ? d3.interpolateBlues(shade) : d3.interpolateOranges(shade);
+  };
+
+  g.selectAll("path.country")
+    .attr("fill", d => {
+      const di = featIso3(d);
+      if (di === iso) return colorFor(di);
+      return bilateral.has(di) ? bilateralColor(bilateral.get(di)) : "#dcdcdc";
+    })
+    .attr("opacity", d => {
+      const di = featIso3(d);
+      return (di === iso || bilateral.has(di)) ? 1 : 0.15;
+    })
+    .attr("stroke-width", d => {
+      const di = featIso3(d);
+      return (di === iso || bilateral.has(di)) ? 0.8 : 0.4;
+    });
+  hoverOutline.attr("d", path(f)).style("display", null);
+}
+
+function onMove(event, f) {
+  const iso = featIso3(f);
+  const s = iso && stats.get(iso);
+  const name = (iso && DATA.country_names[iso]) || f.properties.name;
+  let html = `<h3>${name}</h3>`;
+  if (!s || (s.exp === 0 && s.imp === 0)) {
+    html += `<span style="color:#777">No reported trade in this product (${year})</span>`;
+  } else {
+    const role = s.net >= 0 ? "Net exporter" : "Net importer";
+    const col = s.net >= 0 ? "#1c5d99" : "#c05515";
+    html += `<div class="net" style="color:${col}">${role} · net ${fmt(Math.abs(s.net))}</div>`;
+    html += `<div><b>Exports:</b> ${fmt(s.exp)}</div>`;
+    html += `<div><b>Imports:</b> ${fmt(s.imp)}</div>`;
+  }
+  tooltip.style("display", "block").html(html);
+  const wrap = document.getElementById("map-wrap").getBoundingClientRect();
+  const tw = tooltip.node().offsetWidth, th = tooltip.node().offsetHeight;
+  let x = event.clientX - wrap.left + 14, y = event.clientY - wrap.top + 14;
+  if (x + tw > wrap.width) x = event.clientX - wrap.left - tw - 14;
+  if (y + th > wrap.height) y = event.clientY - wrap.top - th - 14;
+  x = Math.max(0, Math.min(x, wrap.width - tw));
+  y = Math.max(0, Math.min(y, wrap.height - th));
+  tooltip.style("left", x + "px").style("top", y + "px");
+}
+
+function onOut() {
+  tooltip.style("display", "none");
+  hoverOutline.style("display", "none");
+  g.selectAll("path.country")
+    .attr("fill", d => colorFor(featIso3(d)))
+    .attr("opacity", 1).attr("stroke-width", 0.4);
+}
+
+svg.call(d3.zoom().scaleExtent([1, 10]).on("zoom", e => g.attr("transform", e.transform)));
+
+// controls
+const productSel = document.getElementById("product");
+for (const cat of DATA.categories) {
+  const grp = document.createElement("optgroup");
+  grp.label = cat.name;
+  if (cat.codes.length > 1) {
+    const all = new Option(`All ${cat.name} (${cat.codes.length} codes)`, "cat:" + cat.name);
+    grp.appendChild(all);
+  }
+  for (const code of cat.codes) {
+    grp.appendChild(new Option(`${code} — ${DATA.products[code]}`, code));
+  }
+  productSel.appendChild(grp);
+}
+productSel.value = product;
+productSel.addEventListener("change", () => { product = productSel.value; render(); });
+
+const yearSel = document.getElementById("year");
+for (const y of DATA.years) yearSel.add(new Option(y, y));
+yearSel.value = year;
+yearSel.addEventListener("change", () => { year = yearSel.value; render(); });
+document.querySelectorAll("input[name=metric]").forEach(r =>
+  r.addEventListener("change", () => { metric = r.value; render(); }));
+
+render();
+</script>
+</body>
+</html>
